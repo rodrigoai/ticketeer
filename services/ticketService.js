@@ -216,6 +216,92 @@ class TicketService {
     return normalizedTiers;
   }
 
+  _tableKey(ticket) {
+    return JSON.stringify([ticket.description, ticket.table]);
+  }
+
+  // One entry per purchasable unit, in identification-number order.
+  saleUnits(tickets) {
+    const tables = new Map();
+    const units = [];
+    for (const ticket of tickets) {
+      if (ticket.table == null) {
+        units.push([ticket]);
+        continue;
+      }
+      const key = this._tableKey(ticket);
+      if (!tables.has(key)) {
+        tables.set(key, []);
+        units.push(tables.get(key));
+      }
+      tables.get(key).push(ticket);
+    }
+    return units;
+  }
+
+  // Each slot is the batch for the next unit bought, independent of which
+  // table the buyer picks. Missing slots use that unit's own base price.
+  batchSlots(pricing, soldCount, capacity) {
+    const slots = [];
+    for (const tier of pricing.pricingTiers) {
+      if (tier.type !== 'quantity') continue;
+      const remaining = Math.max(0, tier.quantity - soldCount);
+      soldCount = Math.max(0, soldCount - tier.quantity);
+      const limit = slots.length + remaining;
+      while (slots.length < capacity && slots.length < limit) slots.push(tier);
+      if (slots.length === capacity) break;
+    }
+    if (pricing.activePricingTier?.type === 'period') {
+      return Array(capacity).fill(pricing.activePricingTier);
+    }
+    return slots;
+  }
+
+  priceCart(tickets, groups, soldCounts) {
+    const items = new Map();
+    const queues = new Map();
+    const ticketPrices = {};
+    let cents = 0;
+    const referenceDate = new Date();
+    const units = this.saleUnits(tickets);
+    const capacities = new Map();
+    for (const [ticket] of units) {
+      const key = ticket.description || '';
+      capacities.set(key, (capacities.get(key) || 0) + 1);
+    }
+    for (const unit of units) {
+      const [ticket] = unit;
+      const key = ticket.description || '';
+      const group = groups.get(key);
+      if (!group?.product_id) throw new Error(`Ticket group '${key}' is missing a product ID`);
+      if (!queues.has(key)) {
+        const soldCount = soldCounts.get(key) || 0;
+        const pricing = this.resolveTicketGroupPricing({
+          defaultPrice: ticket.price, pricingTiers: group.pricingTiers, soldCount, referenceDate
+        });
+        queues.set(key, this.batchSlots(pricing, soldCount, capacities.get(key)).reverse());
+      }
+      const batch = queues.get(key).pop();
+      // Split the table total in cents. Earlier seat numbers receive any
+      // remainder so the ticket prices always add up to the quoted price.
+      const batchCents = batch ? new Decimal(batch.price).times(100).round().toNumber() : null;
+      for (const [index, seat] of unit.entries()) {
+        const seatCents = batchCents === null
+          ? new Decimal(seat.price).times(100).round().toNumber()
+          : Math.floor(batchCents / unit.length) + (index < batchCents % unit.length ? 1 : 0);
+        const value = seatCents / 100;
+        ticketPrices[seat.id] = value;
+        cents += seatCents;
+        const itemKey = JSON.stringify([group.product_id, value]);
+        if (!items.has(itemKey)) {
+          items.set(itemKey, { id: group.product_id, name: key || 'Ingresso', quantity: 0, value });
+        }
+        items.get(itemKey).quantity++;
+      }
+    }
+    return { total: cents / 100, items: Array.from(items.values()), ticketPrices };
+  }
+
   resolveTicketGroupPricing({ defaultPrice, pricingTiers = [], referenceDate = new Date(), soldCount = 0 }) {
     const parsedDefaultPrice = parseFloat(defaultPrice) || 0;
     const orderedTiers = (pricingTiers || []).slice().sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || (a.id ?? 0) - (b.id ?? 0));
@@ -1105,7 +1191,8 @@ class TicketService {
       const storedGroupMap = new Map(storedGroups.map((group) => [group.groupKey, group]));
       const groups = new Map();
 
-      tickets.forEach((ticket) => {
+      this.saleUnits(tickets).forEach((unit) => {
+        const [ticket] = unit;
         const normalizedTable = ticket.table === undefined || ticket.table === null ? null : ticket.table;
         const groupKey = this._buildGroupKey(ticket.description, normalizedTable);
 
@@ -1123,6 +1210,7 @@ class TicketService {
             color: storedGroup?.color || null,
             active: storedGroup?.active !== false,
             ticketCount: 0,
+            unitCount: 0,
             soldCount: 0,
             availableCount: 0,
             firstOrder: ticket.identificationNumber || 0,
@@ -1135,16 +1223,11 @@ class TicketService {
         }
 
         const group = groups.get(groupKey);
-        group.ticketCount += 1;
-        if (this._isTicketSold(ticket)) {
-          group.soldCount += 1;
-        }
-        if (this._isTicketAvailable(ticket)) {
-          group.availableCount += 1;
-        }
-        if (normalizedTable !== null && !group.tables.includes(normalizedTable)) {
-          group.tables.push(normalizedTable);
-        }
+        group.ticketCount += unit.length;
+        group.unitCount++;
+        if (unit.some(seat => this._isTicketSold(seat))) group.soldCount++;
+        group.availableCount += unit.filter(seat => this._isTicketAvailable(seat)).length;
+        if (normalizedTable !== null) group.tables.push(normalizedTable);
       });
 
       return Array.from(groups.values())
@@ -1204,17 +1287,20 @@ class TicketService {
       const quantityTiers = normalizedPricingTiers.filter((tier) => tier.type === 'quantity');
 
       if (quantityTiers.length) {
-        const ticketCount = await prisma.ticket.count({
+        const inventory = await prisma.ticket.findMany({
           where: {
             eventId: parseInt(eventId),
             description: existingGroup.description || existingGroup.groupKey
-          }
+          },
+          select: { table: true }
         });
+        const ticketCount = this.saleUnits(inventory).length;
+        const unitName = inventory.some(ticket => ticket.table != null) ? 'sale units' : 'tickets';
         const configuredQuantity = quantityTiers.reduce((total, tier) => total + tier.quantity, 0);
 
         if (configuredQuantity > ticketCount) {
           throw new Error(
-            `Quantity batches configure ${configuredQuantity} tickets, but this ticket group only has ${ticketCount}`
+            `Quantity batches configure ${configuredQuantity} ${unitName}, but this ticket group only has ${ticketCount}`
           );
         }
       }
@@ -1353,6 +1439,21 @@ class TicketService {
 
       if (tickets.length !== normalizedTicketIds.length) {
         throw new Error('Some selected tickets were not found');
+      }
+
+      const tables = this.saleUnits(tickets)
+        .map(([ticket]) => ticket)
+        .filter(ticket => ticket.table != null);
+      if (tables.length) {
+        const missing = await tx.ticket.findFirst({
+          where: {
+            eventId: parseInt(eventId),
+            id: { notIn: normalizedTicketIds },
+            OR: tables.map(({ description, table }) => ({ description, table }))
+          },
+          select: { id: true }
+        });
+        if (missing) throw Object.assign(new Error('Select a complete table'), { status: 409 });
       }
 
       for (const ticket of tickets) {
@@ -1591,7 +1692,8 @@ class TicketService {
           identification: customer.identification || null,
           email: customer.email ? String(customer.email).trim().toLowerCase() : null,
           phone: customer.phone || null
-        }
+        },
+        purchase?.ticketPrices
       );
 
       for (const ticket of updateResult.updatedTickets) {
@@ -1968,7 +2070,7 @@ class TicketService {
    * @param {Object} customer - Customer object from webhook payload
    * @returns {Object} - Result with updated tickets info
    */
-  async _updateTicketsWithSelectiveBuyerInfo(tx, ticketsToUpdate, orderId, customer) {
+  async _updateTicketsWithSelectiveBuyerInfo(tx, ticketsToUpdate, orderId, customer, ticketPrices) {
     try {
       if (!ticketsToUpdate || ticketsToUpdate.length === 0) {
         throw new Error('No tickets provided for update');
@@ -1997,6 +2099,12 @@ class TicketService {
         const updateData = {
           order: orderId
         };
+
+        if (ticketPrices != null) {
+          const price = ticketPrices[ticket.id];
+          if (!Number.isFinite(price) || price < 0) throw new Error('Invalid purchase ticket price');
+          updateData.price = price;
+        }
 
         if (!ticket.qrCodeHash && ticket.event?.created_by) {
           updateData.qrCodeHash = this._generateQrCodeHashForTicket(ticket, ticket.event.created_by);
@@ -2169,7 +2277,22 @@ class TicketService {
         }
       });
 
-      return tickets;
+      // A sold or expired seat was excluded above. Never advertise the
+      // remaining seats of that table as a complete purchasable unit.
+      if (!tickets.some(ticket => ticket.table != null)) return tickets;
+      const blocked = await prisma.ticket.findMany({
+        where: {
+          eventId: parsedEventId,
+          table: { not: null },
+          OR: [
+            { order: { not: null }, NOT: { order: '' } },
+            { salesEndDateTime: { lte: currentDateTime } }
+          ]
+        },
+        select: { description: true, table: true }
+      });
+      const blockedTables = new Set(blocked.map(ticket => this._tableKey(ticket)));
+      return tickets.filter(ticket => !blockedTables.has(this._tableKey(ticket)));
     } catch (error) {
       console.error('Error fetching landing tickets:', error);
       throw new Error(`Failed to fetch landing tickets: ${error.message}`);
@@ -2183,10 +2306,10 @@ class TicketService {
         order: { not: null },
         NOT: { order: '' }
       },
-      select: { description: true }
+      select: { description: true, table: true }
     });
 
-    return soldTickets.reduce((counts, ticket) => {
+    return this.saleUnits(soldTickets).reduce((counts, [ticket]) => {
       const groupKey = ticket.description || '';
       counts.set(groupKey, (counts.get(groupKey) || 0) + 1);
       return counts;

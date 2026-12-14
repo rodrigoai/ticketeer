@@ -3,6 +3,7 @@ const { PrismaClient } = require('../generated/prisma');
 jest.mock('../generated/prisma', () => {
   const mockPrisma = {
     $transaction: jest.fn(),
+    cartPurchase: { update: jest.fn() },
     event: {
       findFirst: jest.fn(),
       findUnique: jest.fn()
@@ -100,6 +101,36 @@ describe('TicketService shopping cart flow', () => {
     expect(result.tickets).toHaveLength(2);
     expect(result.reservationKey).toBeTruthy();
     expect(result.reservedUntil).toBeInstanceOf(Date);
+  });
+
+  test('paid orders use the ticket prices saved at checkout, even if base prices changed', async () => {
+    const tickets = [1, 2].map(id => ({
+      id, eventId: 26, table: 11, price: '800', event: { created_by: 'owner' }
+    }));
+    const purchase = {
+      eventId: 26, reservationKey: 'key', ticketIds: [1, 2], ticketPrices: { 1: 75.01, 2: 75 }
+    };
+    const tx = {
+      $queryRaw: jest.fn(),
+      cartPurchase: { findUnique: jest.fn().mockResolvedValue(purchase), update: jest.fn() },
+      ticket: {
+        findMany: jest.fn().mockResolvedValue(tickets),
+        updateMany: jest.fn().mockResolvedValue({ count: 2 }),
+        update: jest.fn(({ where, data }) => ({ ...tickets.find(t => t.id === where.id), ...data }))
+      }
+    };
+    mockPrisma.$transaction.mockImplementationOnce(callback => callback(tx));
+    const email = jest.spyOn(ticketService, '_sendPostCheckoutEmails').mockResolvedValue({});
+    try {
+      const result = await ticketService.processShoppingCartWebhook({
+        event: 'order.paid', payload: {
+          id: 'paid', meta: { purchaseId: 'purchase', userId: 'owner', eventId: 26, ticketIds: [1, 2] }
+        }
+      }, 'owner');
+      expect(result.updatedTickets.map(ticket => ticket.price)).toEqual([75.01, 75]);
+    } finally {
+      email.mockRestore();
+    }
   });
 
   test('processShoppingCartWebhook uses checkout-style selective buyer assignment for multi-ticket purchases', async () => {

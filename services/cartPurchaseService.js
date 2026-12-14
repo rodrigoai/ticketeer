@@ -6,12 +6,13 @@ const orderService = require('./orderService');
 const qrCodeService = require('./qrCodeService');
 
 class CartPurchaseService {
-  async create({ event, reservation, customer }) {
+  async create({ event, reservation, customer, ticketPrices }) {
     const purchase = await prisma.cartPurchase.create({
       data: {
         eventId: event.id,
         reservationKey: reservation.reservationKey,
         ticketIds: reservation.tickets.map(ticket => ticket.id),
+        ticketPrices,
         customer,
         cartPageId: event.cart_payment_service_id
       }

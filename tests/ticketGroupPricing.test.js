@@ -274,7 +274,7 @@ describe('Ticket group tiered pricing', () => {
       ]
     }, 'user-1')).rejects.toThrow('must have a name');
 
-    expect(mockPrisma.ticket.count).not.toHaveBeenCalled();
+    expect(mockPrisma.ticket.findMany).not.toHaveBeenCalled();
     expect(mockPrisma.ticketGroup.update).not.toHaveBeenCalled();
     expect(consoleErrorSpy).toHaveBeenCalled();
   });
@@ -360,7 +360,7 @@ describe('Ticket group tiered pricing', () => {
   test('updateTicketGroup stores quantity batches with explicit registration order', async () => {
     mockPrisma.event.findFirst.mockResolvedValue({ id: 26, created_by: 'user-1' });
     mockPrisma.ticketGroup.findFirst.mockResolvedValue({ id: 9, eventId: 26, description: 'Yellow' });
-    mockPrisma.ticket.count.mockResolvedValue(50);
+    mockPrisma.ticket.findMany.mockResolvedValue(Array.from({ length: 50 }, () => ({ table: null })));
     mockPrisma.ticketGroup.update.mockImplementation(async ({ data }) => ({
       id: 9,
       pricingTiers: data.pricingTiers.create
@@ -383,15 +383,16 @@ describe('Ticket group tiered pricing', () => {
         })
       })
     }));
-    expect(mockPrisma.ticket.count).toHaveBeenCalledWith({
-      where: { eventId: 26, description: 'Yellow' }
+    expect(mockPrisma.ticket.findMany).toHaveBeenCalledWith({
+      where: { eventId: 26, description: 'Yellow' },
+      select: { table: true }
     });
   });
 
   test('updateTicketGroup accepts quantity batches whose cumulative quantity exactly matches group inventory', async () => {
     mockPrisma.event.findFirst.mockResolvedValue({ id: 26, created_by: 'user-1' });
     mockPrisma.ticketGroup.findFirst.mockResolvedValue({ id: 9, eventId: 26, description: 'Yellow' });
-    mockPrisma.ticket.count.mockResolvedValue(50);
+    mockPrisma.ticket.findMany.mockResolvedValue(Array.from({ length: 50 }, () => ({ table: null })));
     mockPrisma.ticketGroup.update.mockResolvedValue({ id: 9, pricingTiers: [] });
 
     await expect(ticketService.updateTicketGroup(26, 9, {
@@ -408,7 +409,7 @@ describe('Ticket group tiered pricing', () => {
     const consoleErrorSpy = silenceExpectedConsoleError();
     mockPrisma.event.findFirst.mockResolvedValue({ id: 26, created_by: 'user-1' });
     mockPrisma.ticketGroup.findFirst.mockResolvedValue({ id: 9, eventId: 26, description: 'Yellow' });
-    mockPrisma.ticket.count.mockResolvedValue(50);
+    mockPrisma.ticket.findMany.mockResolvedValue(Array.from({ length: 50 }, () => ({ table: null })));
 
     await expect(ticketService.updateTicketGroup(26, 9, {
       pricingTiers: [
@@ -425,7 +426,7 @@ describe('Ticket group tiered pricing', () => {
     const consoleErrorSpy = silenceExpectedConsoleError();
     mockPrisma.event.findFirst.mockResolvedValue({ id: 26, created_by: 'user-1' });
     mockPrisma.ticketGroup.findFirst.mockResolvedValue({ id: 9, eventId: 26, description: 'Empty group' });
-    mockPrisma.ticket.count.mockResolvedValue(0);
+    mockPrisma.ticket.findMany.mockResolvedValue([]);
 
     await expect(ticketService.updateTicketGroup(26, 9, {
       pricingTiers: [
@@ -453,7 +454,7 @@ describe('Ticket group tiered pricing', () => {
       ]
     }, 'user-1')).rejects.toThrow('whole number greater than zero');
 
-    expect(mockPrisma.ticket.count).not.toHaveBeenCalled();
+    expect(mockPrisma.ticket.findMany).not.toHaveBeenCalled();
     expect(mockPrisma.ticketGroup.update).not.toHaveBeenCalled();
     expect(consoleErrorSpy).toHaveBeenCalled();
   });
@@ -475,7 +476,7 @@ describe('Ticket group tiered pricing', () => {
       ]
     }, 'user-1');
 
-    expect(mockPrisma.ticket.count).not.toHaveBeenCalled();
+    expect(mockPrisma.ticket.findMany).not.toHaveBeenCalled();
     expect(mockPrisma.ticketGroup.update).toHaveBeenCalledTimes(1);
   });
 
@@ -557,5 +558,102 @@ describe('Ticket group tiered pricing', () => {
     }));
     expect(updatedGroup.pricingTiers[0].start_at.toISOString()).toBe('2026-05-08T23:00:00.000Z');
     expect(updatedGroup.pricingTiers[0].end_at.toISOString()).toBe('2026-05-09T02:30:00.000Z');
+  });
+});
+
+describe('Table and individual sale units', () => {
+  const seats = (table) => Array.from({ length: 8 }, (_, index) => ({
+    id: table * 10 + index, table, description: 'Yellow', price: '100.00', identificationNumber: table * 10 + index
+  }));
+  const tiers = [{ type: 'quantity', name: 'First', quantity: 1, price: '600' }];
+  const groups = (pricingTiers = tiers) => new Map([['Yellow', { product_id: 'p1', pricingTiers }]]);
+  const inventory = [11, 12, 13].flatMap(seats);
+
+  test('one discounted table and two regular tables keep all 24 seats', () => {
+    const pricing = ticketService.resolveTicketGroupPricing({ defaultPrice: 100, pricingTiers: tiers });
+    expect(ticketService.batchSlots(pricing, 0, 3).map(t => t.price)).toEqual([600]);
+    const cart = ticketService.priceCart(inventory, groups(), new Map());
+    expect(cart.total).toBe(2200);
+    expect(cart.items).toEqual([
+      { id: 'p1', name: 'Yellow', value: 75, quantity: 8 },
+      { id: 'p1', name: 'Yellow', value: 100, quantity: 16 }
+    ]);
+    expect(ticketService.saleUnits(inventory).flat()).toEqual(inventory);
+  });
+
+  test('the fallback sums distinct ticket prices even within one table', () => {
+    const tickets = seats(11).slice(0, 2);
+    tickets[1].price = '80.49';
+    const cart = ticketService.priceCart(tickets, groups([]), new Map());
+    expect(cart.total).toBe(180.49);
+    expect(cart.ticketPrices).toEqual({ 110: 100, 111: 80.49 });
+  });
+
+  test('splits a batch in cents without changing the unsold ticket prices', () => {
+    const tickets = seats(11).slice(0, 3);
+    const cart = ticketService.priceCart(tickets, groups([{ ...tiers[0], price: 100 }]), new Map());
+    expect(cart.total).toBe(100);
+    expect(cart.ticketPrices).toEqual({ 110: 33.34, 111: 33.33, 112: 33.33 });
+    expect(cart.items.map(({ quantity, value }) => [quantity, value])).toEqual([[1, 33.34], [2, 33.33]]);
+    expect(tickets.map(ticket => ticket.price)).toEqual(['100.00', '100.00', '100.00']);
+  });
+
+  test('a sold table consumes one slot in both the organizer and checkout', async () => {
+    const prisma = new PrismaClient();
+    const sold = seats(11).map(t => ({ ...t, order: 'paid' }));
+    prisma.ticket.findMany.mockResolvedValueOnce(sold).mockResolvedValueOnce([...sold, ...seats(12)]);
+    prisma.event.findFirst.mockResolvedValue({ id: 26 });
+    prisma.ticketGroup.findMany.mockResolvedValue([{ groupKey: 'Yellow', pricingTiers: tiers }]);
+    const counts = await ticketService.getTicketGroupSoldCounts(26);
+    expect(counts.get('Yellow')).toBe(1);
+    expect(ticketService.priceCart(seats(12), groups(), counts).total).toBe(800);
+    const [group] = await ticketService.getTicketGroupsByEvent(26, 'owner');
+    expect(group).toMatchObject({ unitCount: 2, ticketCount: 16, soldCount: 1, activePrice: 100 });
+  });
+
+  test('a table never splits across two quantity batches', () => {
+    const batches = [{ ...tiers[0], quantity: 2 }, { ...tiers[0], name: 'Next', price: 700 }];
+    const sold = new Map([['Yellow', 1]]);
+    const cart = ticketService.priceCart(inventory, groups(batches), sold);
+    expect(cart.items.map(item => item.value)).toEqual([75, 87.5, 100]);
+    expect(cart.total).toBe(2100);
+  });
+
+  test('period pricing covers a complete table once', () => {
+    const period = [{ name: 'Sale', type: 'period', start_at: new Date(0), end_at: new Date('2100-01-01'), price: 550 }];
+    expect(ticketService.priceCart(inventory, groups(period), new Map()).total).toBe(1650);
+  });
+
+  test('individual tickets keep their own fallback prices and consume separate slots', () => {
+    const tickets = [80, 90, 100].map((price, id) => ({ id, description: 'Yellow', table: null, price }));
+    expect(ticketService.priceCart(tickets, groups([]), new Map()).total).toBe(270);
+    expect(ticketService.priceCart(tickets, groups([{ ...tiers[0], price: 60 }]), new Map()).total).toBe(250);
+  });
+
+  test('rejects a fourth batch unit when 24 seats form three tables', async () => {
+    const prisma = new PrismaClient();
+    prisma.event.findFirst.mockResolvedValue({ id: 26 });
+    prisma.ticketGroup.findFirst.mockResolvedValue({ description: 'Yellow' });
+    prisma.ticket.findMany.mockResolvedValueOnce(inventory);
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(ticketService.updateTicketGroup(26, 9, {
+        pricingTiers: [{ ...tiers[0], quantity: 4 }]
+      }, 'owner')).rejects.toThrow('only has 3');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('partial table requests fail before any seat is reserved', async () => {
+    const prisma = new PrismaClient();
+    const ticket = {
+      findMany: jest.fn().mockResolvedValue([{ ...seats(11)[0], id: 1 }]),
+      findFirst: jest.fn().mockResolvedValue({ id: 2 }),
+      updateMany: jest.fn()
+    };
+    prisma.$transaction.mockImplementationOnce(callback => callback({ ticket }));
+    await expect(ticketService.reserveTicketsForCart(26, [1], {})).rejects.toMatchObject({ status: 409 });
+    expect(ticket.updateMany).not.toHaveBeenCalled();
   });
 });

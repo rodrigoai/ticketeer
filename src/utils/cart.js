@@ -17,7 +17,3 @@ export const isCustomerInfoValid = (customer) => {
     normalizePhoneDigits(customer?.phone || '').length === 11
   )
 }
-
-export const sumCartTickets = (tickets) => {
-  return tickets.reduce((total, ticket) => total + (Number(ticket.price) || 0), 0)
-}

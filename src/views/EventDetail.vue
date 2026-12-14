@@ -149,7 +149,7 @@
                   {{ group.salesDescription }}
                 </p>
                 <p class="text-xs text-slate-500">
-                  Current price: {{ formatCurrency(group.activePrice ?? group.price) }}
+                  Current price per {{ group.tables?.length && group.activePricingTier ? 'table' : 'ticket' }}: {{ formatCurrency(group.activePrice ?? group.price) }}
                   <span v-if="group.activePricingTier"> • Active tier: {{ group.activePricingTier.name }}</span>
                 </p>
                 <p class="text-xs text-slate-500 break-all" v-if="event?.saleMode === 'checkout'">
@@ -554,7 +554,7 @@
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h6 class="text-sm font-semibold text-slate-900">Sales Batches</h6>
-                <p class="mt-1 text-xs text-slate-500">Use either sales periods or sales quantities. Quantity batches are applied in the order registered.</p>
+                <p class="mt-1 text-xs text-slate-500">{{ groupForm.tables ? 'Enter the full table price. It is split among the tickets at checkout. Outside a batch, the individual ticket prices apply.' : 'Each batch unit covers one ticket.' }} Quantity batches are applied in the order registered.</p>
               </div>
               <div class="flex items-center gap-2">
                 <select
@@ -584,8 +584,8 @@
               class="text-xs font-semibold"
               :class="batchQuantityIsValid ? 'text-slate-500' : 'text-red-600'"
             >
-              Configured {{ configuredBatchQuantity }} of {{ groupForm.ticketCount }} ticket(s).
-              <span v-if="!batchQuantitiesArePositiveIntegers">Every batch must contain a whole number of at least 1 ticket.</span>
+              Configured {{ configuredBatchQuantity }} of {{ groupForm.unitCount }} {{ batchUnit }}(s).
+              <span v-if="!batchQuantitiesArePositiveIntegers">Every batch must contain a whole number of at least 1 {{ batchUnit }}.</span>
               <span v-else-if="batchQuantityExceedsInventory">Reduce the batch quantities to fit this ticket group.</span>
             </p>
 
@@ -640,12 +640,12 @@
                     <p v-else-if="tier.startDateTime && !periodBatchEndsAfterStart(tier)" class="mt-2 text-xs font-semibold text-red-600">End datetime must be after the start.</p>
                   </div>
                   <div v-else>
-                    <label class="mb-2 block text-sm font-semibold text-slate-700">Tickets in Batch *</label>
+                    <label class="mb-2 block text-sm font-semibold text-slate-700">{{ groupForm.tables ? 'Tables' : 'Tickets' }} in Batch *</label>
                     <input
                       v-model.number="tier.quantity"
                       type="number"
                       min="1"
-                      :max="groupForm.ticketCount"
+                      :max="groupForm.unitCount"
                       step="1"
                       required
                       :aria-invalid="!batchQuantitiesArePositiveIntegers || batchQuantityExceedsInventory"
@@ -654,7 +654,7 @@
                     >
                   </div>
                   <div>
-                    <label class="mb-2 block text-sm font-semibold text-slate-700">Price *</label>
+                    <label class="mb-2 block text-sm font-semibold text-slate-700">Price per {{ batchUnit }} *</label>
                     <input
                       v-model.number="tier.price"
                       type="number"
@@ -712,7 +712,7 @@
               >
             </div>
             <div>
-              <label for="ticketPrice" class="block text-sm font-semibold text-slate-700 mb-2">Price *</label>
+              <label for="ticketPrice" class="block text-sm font-semibold text-slate-700 mb-2">Price per ticket *</label>
               <div class="relative">
                 <span class="absolute inset-y-0 left-0 pl-4 flex items-center text-slate-500 text-sm">$</span>
                 <input 
@@ -907,7 +907,7 @@
               >
             </div>
             <div>
-              <label for="batchPrice" class="block text-sm font-semibold text-slate-700 mb-2">Price *</label>
+              <label for="batchPrice" class="block text-sm font-semibold text-slate-700 mb-2">Price per ticket *</label>
               <div class="relative">
                 <span class="absolute inset-y-0 left-0 pl-4 flex items-center text-slate-500 text-sm">$</span>
                 <input 
@@ -922,7 +922,7 @@
               </div>
             </div>
             <div>
-              <label for="batchQuantity" class="block text-sm font-semibold text-slate-700 mb-2">Quantity *</label>
+              <label for="batchQuantity" class="block text-sm font-semibold text-slate-700 mb-2">{{ batchForm.table ? 'Seats at this table' : 'Quantity' }} *</label>
               <input 
                 type="number" 
                 class="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-700 shadow-sm transition focus:border-primary-500 focus:ring-primary-500" 
@@ -1585,7 +1585,7 @@ const groupForm = reactive({
   productId: null,
   color: '#94a3b8',
   active: true,
-  ticketCount: 0,
+  unitCount: 0,
   pricingType: 'period',
   pricingTiers: []
 })
@@ -1692,6 +1692,7 @@ const removePricingTier = (index) => {
   groupForm.pricingTiers.splice(index, 1)
 }
 
+const batchUnit = computed(() => groupForm.tables ? 'table' : 'ticket')
 const configuredBatchQuantity = computed(() => groupForm.pricingTiers.reduce(
   (total, tier) => total + (Number.isFinite(Number(tier.quantity)) ? Number(tier.quantity) : 0),
   0
@@ -1704,7 +1705,7 @@ const batchQuantitiesArePositiveIntegers = computed(() => (
 ))
 
 const batchQuantityExceedsInventory = computed(() => (
-  groupForm.pricingType === 'quantity' && configuredBatchQuantity.value > groupForm.ticketCount
+  groupForm.pricingType === 'quantity' && configuredBatchQuantity.value > groupForm.unitCount
 ))
 
 const batchQuantityIsValid = computed(() => (
@@ -1782,7 +1783,7 @@ const groupValidationErrors = computed(() => {
   })
 
   if (!batchQuantitiesArePositiveIntegers.value) validationErrors.push('Batch quantities are invalid')
-  if (batchQuantityExceedsInventory.value) validationErrors.push('Batch quantities exceed ticket inventory')
+  if (batchQuantityExceedsInventory.value) validationErrors.push('Batch quantities exceed available inventory')
   if (periodBatchesOverlap.value) validationErrors.push('Batch periods overlap')
 
   return validationErrors
@@ -1801,7 +1802,7 @@ const editGroup = (group) => {
     productId: group.productId || null,
     color: group.color || '#94a3b8',
     active: group.active !== false,
-    ticketCount: group.ticketCount || 0,
+    unitCount: group.unitCount ?? group.ticketCount ?? 0,
     pricingType,
     pricingTiers: (group.pricingTiers || []).map((tier) => mapPricingTierForm(tier, pricingType))
   })
@@ -1838,7 +1839,7 @@ const saveGroup = async () => {
 
     isGroupModalOpen.value = false
     currentGroupId.value = null
-    Object.assign(groupForm, { description: '', salesDescription: '', tables: '', checkoutUrl: '', productId: null, color: '#94a3b8', active: true, ticketCount: 0, pricingType: 'period', pricingTiers: [] })
+    Object.assign(groupForm, { description: '', salesDescription: '', tables: '', checkoutUrl: '', productId: null, color: '#94a3b8', active: true, unitCount: 0, pricingType: 'period', pricingTiers: [] })
     await loadGroups()
     error.value = null
   } catch (err) {

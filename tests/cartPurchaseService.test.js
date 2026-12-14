@@ -36,9 +36,9 @@ beforeEach(() => {
 
 test('creates a durable purchase and an event-specific redirect URL', async () => {
   mockPrisma.cartPurchase.create.mockResolvedValue({ id });
-  const result = await service.create({ event, reservation: { reservationKey: 'reservation', tickets: [{ id: 10 }] }, customer: { name: 'Buyer' } });
+  const result = await service.create({ event, reservation: { reservationKey: 'reservation', tickets: [{ id: 10 }] }, ticketPrices: { 10: 75 }, customer: { name: 'Buyer' } });
   expect(result).toEqual({ purchaseId: id, redirect_url: expect.stringContaining(`/event/event-public/success/${id}`) });
-  expect(mockPrisma.cartPurchase.create).toHaveBeenCalledWith({ data: expect.objectContaining({ eventId: 7, reservationKey: 'reservation', ticketIds: [10], cartPageId: 'cart-page' }) });
+  expect(mockPrisma.cartPurchase.create).toHaveBeenCalledWith({ data: expect.objectContaining({ eventId: 7, reservationKey: 'reservation', ticketIds: [10], ticketPrices: { 10: 75 }, cartPageId: 'cart-page' }) });
 });
 
 test('redirect confirms immediately through NovaPay without a preceding webhook, returning a single ticket QR', async () => {

@@ -68,6 +68,16 @@ describe('TicketService landing page tickets', () => {
     }));
   });
 
+  test('a partially sold table is hidden without hiding the same number in another group', async () => {
+    const partial = { description: 'A', table: 12 };
+    const complete = { description: 'B', table: 12 };
+    mockPrisma.ticketGroup.findMany.mockResolvedValue([{ groupKey: 'A' }, { groupKey: 'B' }]);
+    mockPrisma.ticket.findMany
+      .mockResolvedValueOnce([partial, complete])
+      .mockResolvedValueOnce([partial]);
+    await expect(ticketService.getLandingTicketsByEvent(26)).resolves.toEqual([complete]);
+  });
+
   test('getLandingTicketsByEvent only queries tickets belonging to active groups', async () => {
     mockPrisma.ticketGroup.findMany.mockResolvedValue([
       { groupKey: 'VIP' },

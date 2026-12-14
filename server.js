@@ -770,6 +770,8 @@ app.get('/api/public/events/:hash', async (req, res) => {
 
         return {
           ...group,
+          batchSlots: ticketService.batchSlots(resolvedPricing, group.soldCount, group.totalCount)
+            .map(({ name, price }) => ({ name, price })),
           activePrice: resolvedPricing.activePrice,
           activePricingTier: resolvedPricing.activePricingTier,
           pricingTiers: resolvedPricing.pricingTiers,
@@ -902,57 +904,27 @@ app.post('/api/public/events/:id/cart-checkout', async (req, res) => {
     );
 
     try {
-      const itemsMap = new Map();
-      let total = 0;
-
       const soldCounts = await ticketService.getTicketGroupSoldCounts(event.id);
-      const cartGroupOffsets = new Map();
-
-      for (const ticket of reservation.tickets) {
-        const groupKey = ticket.description || '';
-        const group = storedGroupMap.get(groupKey);
-        const productId = group?.product_id;
-        const resolvedPricing = ticketService.resolveTicketGroupPricing({
-          defaultPrice: ticket.price,
-          pricingTiers: group?.pricingTiers || [],
-          soldCount: (soldCounts.get(groupKey) || 0) + (cartGroupOffsets.get(groupKey) || 0)
-        });
-        const activePrice = resolvedPricing.activePrice;
-        cartGroupOffsets.set(groupKey, (cartGroupOffsets.get(groupKey) || 0) + 1);
-
-        if (!productId) {
-          throw new Error(`Ticket group '${ticket.description}' is missing a product ID`);
-        }
-
-        total += activePrice;
-
-        const itemKey = `${productId}:${activePrice}`;
-        if (!itemsMap.has(itemKey)) {
-          itemsMap.set(itemKey, {
-            id: productId,
-            name: ticket.description || 'Ingresso',
-            quantity: 0,
-            value: activePrice
-          });
-        }
-
-        itemsMap.get(itemKey).quantity += 1;
+      const { items, total, ticketPrices } = ticketService.priceCart(reservation.tickets, storedGroupMap, soldCounts);
+      if (req.body.expectedTotal != null && Number(req.body.expectedTotal) !== total) {
+        throw Object.assign(new Error('O preço mudou. Confira o novo total antes de continuar.'), { status: 409 });
       }
 
       const purchaseMeta = await require('./services/cartPurchaseService').create({
         event,
         reservation,
+        ticketPrices,
         customer: { name, email, phone: phoneDigits }
       });
       const payload = {
         payment_method: 'credit_card',
-        total: Number(total.toFixed(2)),
+        total,
         customer: {
           email,
           phone: phoneDigits,
           name
         },
-        items: Array.from(itemsMap.values()),
+        items,
         meta: {
           ...purchaseMeta,
           userId: event.created_by,
@@ -1121,6 +1093,7 @@ app.get('/api/events/:eventId/groups', requiresAuth, async (req, res) => {
         color: group.color || null,
         active: group.active !== false,
         ticketCount: group.ticketCount,
+        unitCount: group.unitCount,
         soldCount: group.soldCount,
         availableCount: group.availableCount,
         price: parseFloat(group.price) || 0,

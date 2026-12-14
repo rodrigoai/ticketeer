@@ -203,7 +203,7 @@
                       {{ group.salesDescription }}
                     </p>
                     <p class="text-sm text-slate-500">
-                      <span class="block sm:inline">{{ group.tabled ? 'Venda por unidade' : 'Venda por ingresso' }}</span>
+                      <span class="block sm:inline">{{ group.tabled ? 'Venda por mesa' : 'Venda por ingresso' }}</span>
                       <span class="hidden sm:inline mx-2">•</span>
                       <span
                         :id="numberedElementId('available-ticket-count', groupIndex)"
@@ -543,7 +543,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useApi } from '@/composables/useApi'
-import { formatPhoneMask, isCustomerInfoValid, sumCartTickets } from '@/utils/cart'
+import { formatPhoneMask, isCustomerInfoValid } from '@/utils/cart'
 
 const SALE_MODES = {
   CHECKOUT: 'checkout',
@@ -666,15 +666,14 @@ const shoppingCartGroups = computed(() => {
   const groups = new Map()
 
   tickets.value.forEach((ticket) => {
-    const key = ticket.description || 'Ticket'
+    const key = ticket.description || ''
     if (!groups.has(key)) {
       const storedGroup = ticketGroupsFromApi.value.find((group) => group.key === key)
       groups.set(key, {
         key,
         description: ticket.description || 'Ticket',
         salesDescription: storedGroup?.salesDescription || '',
-        price: storedGroup?.activePrice ?? ticket.price ?? 0,
-        activePricingTier: storedGroup?.activePricingTier || null,
+        batchSlots: storedGroup?.batchSlots || [],
         color: storedGroup?.color || null,
         totalCount: 0,
         availableCount: 0,
@@ -720,7 +719,6 @@ const shoppingCartGroups = computed(() => {
 
         const unit = unitsMap.get(unitKey)
         unit.tickets.push(ticket)
-        unit.totalPrice += Number(group.price) || 0
         unit.isAvailable = unit.isAvailable && Boolean(ticket.isAvailable)
         unit.isReserved = unit.isReserved || Boolean(ticket.isReserved)
       })
@@ -739,8 +737,17 @@ const shoppingCartGroups = computed(() => {
         }
       })
 
+      const selected = new Set(selectedUnitKeys.value)
+      const selectionCount = units.filter(unit => selected.has(unit.key)).length
+      let offset = 0
+      for (const unit of units) {
+        const slot = group.batchSlots[selected.has(unit.key) ? offset++ : selectionCount]
+        unit.totalPrice = slot?.price ?? unit.tickets.reduce((sum, ticket) => sum + Math.round(Number(ticket.price) * 100), 0) / 100
+      }
+
       return {
         ...group,
+        activePricingTier: group.batchSlots[selectionCount],
         units,
         totalCount: units.length,
         availableCount: units.filter((unit) => unit.isAvailable).length
@@ -760,7 +767,7 @@ const selectedTickets = computed(() => {
   return selectedUnits.value.flatMap((unit) => unit.tickets)
 })
 
-const cartTotal = computed(() => sumCartTickets(selectedTickets.value))
+const cartTotal = computed(() => selectedUnits.value.reduce((sum, unit) => sum + Math.round(unit.totalPrice * 100), 0) / 100)
 const canSubmitCart = computed(() => selectedTickets.value.length > 0 && isCustomerInfoValid(customer.value))
 
 const ticketUnitClass = (unit) => {
@@ -857,6 +864,7 @@ const submitCart = async () => {
 
   try {
     const response = await post(`/api/public/events/${event.value.id}/cart-checkout`, {
+      expectedTotal: cartTotal.value,
       ticketIds: selectedTickets.value.map((ticket) => ticket.id),
       customer: customer.value
     })
@@ -869,9 +877,9 @@ const submitCart = async () => {
     cartSuccessMessage.value = 'Carrinho criado. Redirecionando para o pagamento...'
     window.location.href = paymentLink
   } catch (error) {
-    cartError.value = error?.data?.message || error?.message || 'Não foi possível iniciar o pagamento.'
     const previouslySelectedKeys = [...selectedUnitKeys.value]
     await loadEvent()
+    cartError.value = error?.data?.message || error?.message || 'Não foi possível iniciar o pagamento.'
     selectedUnitKeys.value = allSelectionUnits.value
       .filter((unit) => previouslySelectedKeys.includes(unit.key) && unit.isAvailable)
       .map((unit) => unit.key)

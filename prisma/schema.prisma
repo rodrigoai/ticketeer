@@ -46,6 +46,7 @@ model CartPurchase {
   eventId        Int
   reservationKey String
   ticketIds      Json
+  ticketPrices   Json?
   customer       Json
   cartPageId     String
   orderId        String?
